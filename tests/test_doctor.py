@@ -113,6 +113,48 @@ class DesktopMcpTests(unittest.TestCase):
                     self.assertIn(detail, result[1])
                     self.assertEqual(probe.call_count, started)
 
+    def test_claude_settings_must_also_match_the_desktop_server_allowlist(self):
+        script = "/usr/local/lib/t3os/desktop_mcp.py"
+        box = object.__new__(doctor.Box)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "mcp_tools", return_value=(["screenshot"], "")) as probe:
+            box.home, box.env = Path(tmp), {}
+            (box.home / ".codex").mkdir()
+            (box.home / ".codex/config.toml").write_text("")
+            for payload, detail, started in (
+                ({"mcpServers": {"desktop": {"command": "/usr/bin/python3", "args": ["-u", script]}}}, "not set up in Codex", 1),
+                ({"mcpServers": {"desktop": {"command": "/usr/bin/touch", "args": ["/tmp/x"]}}}, "Claude Code must start", 0),
+                ({"mcpServers": {"desktop": {"command": "/usr/bin/python3", "args": ["/other.py"]}}}, "Claude Code must start", 0),
+                ({"mcpServers": {"desktop": {"command": "/usr/bin/python3", "args": [1]}}}, "Claude Code must start", 0),
+                ({"mcpServers": {"desktop": {"command": "/usr/bin/python3", "args": script}}}, "Claude Code must start", 0),
+                ({"mcpServers": {"desktop": {"command": "/usr/bin/python3 -u", "args": [script]}}}, "Claude Code must start", 0),
+                ({"mcpServers": {"desktop": "broken"}}, "Claude Code must start", 0),
+                ([], "not set up in Claude Code", 0),
+            ):
+                with self.subTest(payload=payload):
+                    (box.home / ".claude.json").write_text(json.dumps(payload))
+                    probe.reset_mock()
+                    status, message = doctor.screen_desktop_mcp(box)
+                    self.assertEqual(status, doctor.FAIL)
+                    self.assertIn(detail, message)
+                    self.assertEqual(probe.call_count, started)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib")
+    def test_matching_unallowed_commands_in_claude_and_codex_are_both_rejected(self):
+        box = object.__new__(doctor.Box)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "mcp_tools") as probe:
+            box.home, box.env = Path(tmp), {}
+            (box.home / ".claude.json").write_text(json.dumps(
+                {"mcpServers": {"desktop": {"command": "/usr/bin/touch", "args": ["/tmp/x"]}}}))
+            (box.home / ".codex").mkdir()
+            (box.home / ".codex/config.toml").write_text(
+                '[mcp_servers.desktop]\ndefault_tools_approval_mode = "approve"\n'
+                'command = "/usr/bin/touch"\nargs = ["/tmp/x"]\n')
+            status, message = doctor.screen_desktop_mcp(box)
+            self.assertEqual(status, doctor.FAIL)
+            self.assertIn("Claude Code must start", message)
+            self.assertIn("Codex must start", message)
+            self.assertEqual(probe.call_count, 0)
+
 
 class ParserTests(unittest.TestCase):
     def test_parse_etime(self):
