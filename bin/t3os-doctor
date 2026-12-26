@@ -772,15 +772,12 @@ def mcp_tools(command: List[str], env: Dict[str, str]) -> Tuple[List[str], str]:
 
 
 def desktop_mcp_command(entry: object) -> Optional[List[str]]:
-    """Run no other program that the settings name, only a Python with the t3os script."""
+    """Run no other program that the settings name, only the system's Python with the t3os script."""
     if not isinstance(entry, dict):
         return None
-    executable, args = entry.get("command"), entry.get("args")
-    if not isinstance(executable, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        return None
-    if not re.fullmatch(r"(/\S+/)?python[\d.]*", executable):
-        return None
-    return [executable, *args] if args in ([DESKTOP_MCP], ["-u", DESKTOP_MCP]) else None
+    command, args = entry.get("command"), entry.get("args")
+    allowed = command == "/usr/bin/python3" and args in ([DESKTOP_MCP], ["-u", DESKTOP_MCP])
+    return [command, *args] if allowed else None
 
 
 @check("screen", "desktop-mcp", linux_only=True)
@@ -791,8 +788,8 @@ def screen_desktop_mcp(box: Box) -> Result:
         claude = servers.get("desktop") if isinstance(servers, dict) else None
     except ValueError:
         claude = None
-    codex = re.search(r"^\[mcp_servers\.desktop\]\n(.*?)(?=^\[|\Z)", read(box.home / ".codex/config.toml"),
-                      re.M | re.S)
+    settings = read(box.home / ".codex/config.toml")
+    codex = re.search(r"^[ \t]*\[mcp_servers\.desktop\][ \t]*(?:#[^\n]*)?\n(.*?)(?=^[ \t]*\[|\Z)", settings, re.M | re.S)
     problems = [] if claude else ["not set up in Claude Code"]
     if not codex:
         problems.append("not set up in Codex")
@@ -805,19 +802,19 @@ def screen_desktop_mcp(box: Box) -> Result:
             if "screenshot" not in tools:
                 problems.append("the desktop server does not start: " + (error or "no screenshot tool"))
         else:
-            problems.append(f"Claude Code must start the desktop server with python3 {DESKTOP_MCP}")
+            problems.append(f"Claude Code must start the desktop server with /usr/bin/python3 {DESKTOP_MCP}")
     if codex and sys.version_info >= (3, 11):  # tomllib. A t3os PC has it
         import tomllib
         try:
-            server = tomllib.loads(codex.group(1))
-        except ValueError:  # Codex cannot read it either
-            server = {}
+            server = tomllib.loads(settings)["mcp_servers"]["desktop"]
+        except tomllib.TOMLDecodeError:  # its text can name private folders
+            return FAIL, "; ".join([*problems, "Codex cannot read ~/.codex/config.toml"])
         if server.get("enabled") is False:
             problems.append("disabled in Codex")
         else:
             codex_command = desktop_mcp_command(server)
             if not codex_command:
-                problems.append(f"Codex must start the desktop server with python3 {DESKTOP_MCP}")
+                problems.append(f"Codex must start the desktop server with /usr/bin/python3 {DESKTOP_MCP}")
             elif codex_command != claude_command:  # Claude Code's command ran already
                 tools, error = mcp_tools(codex_command, box.env)
                 if "screenshot" not in tools:
