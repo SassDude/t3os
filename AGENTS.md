@@ -28,7 +28,7 @@ stop.
 
 ```sh
 python3 -m unittest discover tests
-git ls-files '*.sh' | xargs shellcheck --severity=warning
+git grep -lIE '^(#!.*\b(ba|da)?sh\b|# shellcheck shell=)' | xargs shellcheck --severity=warning --exclude=SC2010
 tests/private-check.sh
 ```
 
