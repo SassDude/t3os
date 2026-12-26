@@ -18,6 +18,15 @@ doctor = importlib.util.module_from_spec(_spec)
 _loader.exec_module(doctor)
 
 
+class TimeTests(unittest.TestCase):
+    def test_synchronization_is_independent_of_the_http_clock_offset(self):
+        for rc, value, expected in ((0, "no\n", doctor.WARN), (0, "yes\n", doctor.OK),
+                                    (0, "", doctor.SKIP), (None, "", doctor.SKIP)):
+            with self.subTest(value=value), mock.patch.object(doctor, "run", return_value=(rc, value, "")) as run:
+                self.assertEqual(doctor.boot_time_sync(None)[0], expected)
+                run.assert_called_once_with(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], timeout=3)
+
+
 class VncTests(unittest.TestCase):
     def test_the_managed_screen_needs_a_password_even_when_listening(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "run") as run, \
@@ -63,6 +72,29 @@ class OrphanTests(unittest.TestCase):
         self.assertEqual(orphans("11")[0], doctor.OK)
         self.assertEqual(orphans("11", "12", "13"), (doctor.WARN, "2 orphan dev servers, oldest 2 days"))
 
+    def test_a_program_that_only_reads_a_vite_log_is_not_a_dev_server(self):
+        for args, status in (("tail -f /tmp/build.log", doctor.OK), ("tail -f /tmp/vite.log", doctor.OK),
+                             ("node vite", doctor.WARN), ("pnpm dev", doctor.WARN),
+                             ("python3 -m http.server", doctor.WARN)):
+            with self.subTest(args=args):
+                row = f"13 1 2-00:00:00 {args}\n"
+                with mock.patch.object(doctor, "run", return_value=(0, row, "")), \
+                        mock.patch.object(doctor, "read", return_value="0::/user.slice/session-4.scope\n"):
+                    self.assertEqual(doctor.jobs_orphans(None)[0], status)
+
+
+class GitPackTests(unittest.TestCase):
+    def test_a_pack_renamed_during_the_scan_does_not_hide_other_packs(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "CODE_ROOTS", ("code",)):
+            box = mock.Mock(home=Path(tmp))
+            packs = box.home / "code/project/.git/objects/pack"
+            packs.mkdir(parents=True)
+            files = [packs / f"tmp_pack_{name}" for name in ("one", "gone", "two")]
+            files[0].touch()
+            files[2].touch()
+            with mock.patch.object(Path, "glob", return_value=files):
+                self.assertEqual(doctor.limits_git_tmp_packs(box), (doctor.OK, "2 leftover packs"))
+
 
 class ShellTests(unittest.TestCase):
     def test_node_on_the_path_can_fail_to_start(self):
@@ -76,6 +108,25 @@ class ShellTests(unittest.TestCase):
 
             node.write_text("#!/bin/sh\necho v22.0.0\n")
             self.assertEqual(doctor.shell_node(box), (doctor.OK, "v22.0.0"))
+
+
+class ScreenControlTests(unittest.TestCase):
+    def test_t3os_needs_the_commands_the_desktop_server_runs(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "MANIFEST", Path(tmp, "AGENTS.md")):
+            box = object.__new__(doctor.Box)
+            box.linux, box.path = True, tmp
+            for name in ("ydotool", "scrot"):
+                Path(tmp, name).symlink_to(sys.executable)
+            self.assertEqual(doctor.screen_control(box), (doctor.OK, ""))  # other Linux host
+
+            doctor.MANIFEST.touch()
+            self.assertEqual(doctor.screen_control(box), (doctor.WARN, "missing xdotool, import"))
+            Path(tmp, "xdotool").symlink_to(sys.executable)
+            self.assertEqual(doctor.screen_control(box), (doctor.WARN, "missing import"))
+            Path(tmp, "import").symlink_to(sys.executable)
+            self.assertEqual(doctor.screen_control(box), (doctor.OK, ""))
+            Path(tmp, "xdotool").unlink()
+            self.assertEqual(doctor.screen_control(box), (doctor.WARN, "missing xdotool"))
 
 
 class DesktopMcpTests(unittest.TestCase):

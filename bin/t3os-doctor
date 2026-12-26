@@ -83,7 +83,7 @@ PLAYWRIGHT_CHROMIUM = (  # (dir prefix, full browser, executable globs)
                         "chrome-mac*/Chromium.app/Contents/MacOS/Chromium")),
 )
 DEV_SERVER = re.compile(r"\b(vite|next dev|next-server|webpack|astro dev|wrangler dev|"
-                        r"(pnpm|npm|bun|yarn) (run )?dev|http\.server|serve -)")
+                        r"(pnpm|npm|bun|yarn) (run )?dev|http\.server|serve -)(?!\S*\.log\b)")  # not `tail -f vite.log`
 CODE_ROOTS = ("code", "Code", "src", "projects", "work", "Developer")
 # Goals that t3os has not built yet. A healthy t3os box must not fail them.
 NOT_BUILT = {"sandbox.snapshots", "screen.agent-browser", "jobs.runner"}
@@ -330,6 +330,18 @@ def boot_clock(box: Box) -> Result:
             offset = local - (email.utils.parsedate_to_datetime(date.group(1)).timestamp() + 0.5)
             return (WARN if abs(offset) > 2 else OK), f"{offset:+.1f}s"
     return WARN, "no time reference reachable"
+
+
+@check("boot", "time-sync", linux_only=True)
+def boot_time_sync(box: Box) -> Result:
+    # First boot can set the clock close enough to pass boot.clock even without NTP.
+    rc, out, _ = run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], timeout=3)
+    if rc != 0 or out.strip() not in ("yes", "no"):
+        return SKIP, "cannot read clock synchronization status"
+    if out.strip() == "no":
+        return WARN, ("clock not synchronized yet. Retry, then check journalctl -u chrony "
+                      "and outbound UDP 123 (NTP) and TCP 4460 (NTS)")
+    return OK, "clock synchronized"
 
 
 @check("boot", "tailscale")
@@ -721,9 +733,13 @@ def screen_control(box: Box) -> Result:
         except ValueError:
             return WARN, "no Computer Use approvals, and they can only be granted at the screen"
         return OK, f"Computer Use approved for {len(apps)} apps"
-    missing = [n for n, names in (("xdotool", ("xdotool", "ydotool")),
-                                  ("screenshot", ("import", "scrot", "grim", "maim", "xwd")))
-               if not box.which(*names)]
+    if MANIFEST.exists():
+        # desktop_mcp.py calls xdotool and ImageMagick's import by name.
+        missing = [name for name in ("xdotool", "import") if not box.which(name)]
+    else:
+        missing = [n for n, names in (("xdotool", ("xdotool", "ydotool")),
+                                      ("screenshot", ("import", "scrot", "grim", "maim", "xwd")))
+                   if not box.which(*names)]
     return (WARN, "missing " + ", ".join(missing)) if missing else (OK, "")
 
 
@@ -1190,7 +1206,10 @@ def limits_git_tmp_packs(box: Box) -> Result:
         for dirpath, dirs, _ in os.walk(base):
             if ".git" in dirs:
                 for pack in Path(dirpath, ".git/objects/pack").glob("tmp_pack_*"):
-                    count, size = count + 1, size + pack.stat().st_size
+                    try:
+                        count, size = count + 1, size + pack.stat().st_size
+                    except FileNotFoundError:
+                        continue  # Git finished and renamed the pack after glob found it.
             depth = len(Path(dirpath).relative_to(base).parts)
             dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")] if depth < 4 else []
             if time.time() > deadline:
