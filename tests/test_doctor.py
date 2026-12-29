@@ -72,6 +72,15 @@ class VncTests(unittest.TestCase):
             box.linux = False
             self.assertEqual(doctor.screen_vnc(box), (doctor.OK, "Screen Sharing on"))
 
+    def test_t3os_does_not_warn_about_unrelated_listeners(self):
+        box = object.__new__(doctor.Box)
+        box.linux = True
+        with mock.patch.object(doctor, "MANIFEST", _path), mock.patch.object(doctor, "run") as run:
+            for port in (5900, 5910, 5951, 5984):  # 5984 is CouchDB
+                with self.subTest(port=port):
+                    run.return_value = (0, f"LISTEN 0 5 0.0.0.0:{port} 0.0.0.0:*\n", "")
+                    self.assertEqual(doctor.screen_vnc(box)[0], doctor.OK)
+
     def test_t3os_warns_when_vnc_listens_outside_loopback(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "run") as run, \
                 mock.patch.object(doctor, "MANIFEST", Path(tmp, "AGENTS.md")):
@@ -98,6 +107,8 @@ class VncTests(unittest.TestCase):
                  (doctor.OK, "VNC on 5911, 5912, 5913, 5914, 5915, 5999")),
                 ("LISTEN 0 5 0.0.0.0:5999 0.0.0.0:*\n",
                  (doctor.WARN, "VNC listens outside loopback and tailnet on 5999")),
+                ("LISTEN 0 5 *:5984 *:*\nLISTEN 0 5 [::]:5950 [::]:*\n",
+                 (doctor.WARN, "VNC listens outside loopback and tailnet on 5950")),
                 ("LISTEN 0 5 *:5911 *:*\nLISTEN 0 5 [::]:5999 [::]:*\n",
                  (doctor.WARN, "VNC listens outside loopback and tailnet on 5911, 5999")),
                 ("LISTEN 0 5 127.0.0.1:5999 0.0.0.0:*\nLISTEN 0 5 [::]:5999 [::]:*\n",
